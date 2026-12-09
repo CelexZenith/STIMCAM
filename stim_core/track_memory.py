@@ -79,6 +79,26 @@ class TrackMemory:
         self._prev_gray: np.ndarray | None = None
         self._next_anon_id = -1
 
+    def prewarp_gyro(self, H: np.ndarray) -> None:
+        """Pre-warp active track masks and flow anchors via pure-rotation homography H."""
+        for entry in self._tracks.values():
+            if entry.state == TrackState.EXPIRED:
+                continue
+            h, w = entry.last_det.mask.shape[:2]
+            warped_mask = cv2.warpPerspective(
+                entry.last_det.mask, H.astype(np.float64), (w, h), flags=cv2.INTER_NEAREST
+            )
+            entry.last_det = Detection(
+                track_id=entry.last_det.track_id,
+                label=entry.last_det.label,
+                confidence=entry.last_det.confidence,
+                mask=warped_mask,
+                alpha=entry.last_det.alpha,
+            )
+            if entry.pts is not None and len(entry.pts) > 0:
+                pts_2d = entry.pts.reshape(-1, 1, 2).astype(np.float32)
+                entry.pts = cv2.perspectiveTransform(pts_2d, H.astype(np.float64))
+
     def _shift_entry_flow(self, entry: TrackEntry, prev_gray: np.ndarray, gray: np.ndarray) -> None:
         if entry.pts is None or len(entry.pts) == 0:
             return

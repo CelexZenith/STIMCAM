@@ -61,6 +61,7 @@ def draw(
     track_filters: dict[int, TrackFilter] | None = None,
     timestamp_s: float = 0.0,
     min_contour_area: int = 40,
+    orientations: dict | None = None,
 ) -> np.ndarray:
     """Render filtered single CAD rectangles or 3D OBB wireframes with metric labels."""
     out = frame.copy()
@@ -102,6 +103,8 @@ def draw(
                         colour,
                     )
                 ew, eh, ed = obb.extents_cm
+                if orientations is not None and d.track_id is not None and d.track_id in orientations:
+                    _draw_orientation_gizmo(out, obb.center_3d, orientations[d.track_id], intr)
                 text = f"{d.label.upper()} {d.confidence:.0%} | {ew:.0f}x{eh:.0f}x{ed:.0f}cm | {obb.distance_m:.2f}m"
                 _draw_badge(out, x0, y0, text, colour)
                 continue
@@ -133,6 +136,33 @@ def draw(
         _draw_badge(out, x0, y0, text, colour)
 
     return out
+
+
+def _draw_orientation_gizmo(
+    out: np.ndarray,
+    center_3d: np.ndarray,
+    orient,
+    intr: CameraIntrinsics,
+    axis_len_m: float = 0.12,
+) -> None:
+    """Render local (X, Y, Z) gizmo and canonical front-facing normal arrow on 3D CAD prism."""
+    axes = orient.axes_matrix  # columns: X_right, Y_up, Z_front
+    pts_3d = np.vstack(
+        [
+            center_3d[None, :],
+            center_3d[None, :] + axes[:, 0][None, :] * axis_len_m,
+            center_3d[None, :] + axes[:, 1][None, :] * axis_len_m,
+            center_3d[None, :] + axes[:, 2][None, :] * (axis_len_m * 1.4),
+        ]
+    )
+    pts_2d = project_points(pts_3d, intr)
+    c_pt = (int(pts_2d[0, 0]), int(pts_2d[0, 1]))
+    # X=Red, Y=Green, Z(front)=Cyan arrow
+    cv2.line(out, c_pt, (int(pts_2d[1, 0]), int(pts_2d[1, 1])), (60, 60, 255), 2, cv2.LINE_AA)
+    cv2.line(out, c_pt, (int(pts_2d[2, 0]), int(pts_2d[2, 1])), (60, 255, 60), 2, cv2.LINE_AA)
+    cv2.arrowedLine(
+        out, c_pt, (int(pts_2d[3, 0]), int(pts_2d[3, 1])), (255, 220, 40), 2, cv2.LINE_AA, tipLength=0.25
+    )
 
 
 def _draw_badge(

@@ -4,16 +4,21 @@ import argparse
 import os
 import time
 import cv2
+import numpy as np
 import torch
+from apps.mesh_scanner.bake3d import bake_mesh_from_rgbd, export_baked_glb_and_usdz
 from apps.mesh_scanner.controls import AppState, handle_key
-from apps.mesh_scanner.export3d import TSDFFusionSession, save_and_view_mesh
+from apps.mesh_scanner.export3d import TSDFFusionSession, classify_primitive, save_and_view_mesh
 from apps.mesh_scanner.face_mesh import FaceMeshOverlay
 from apps.mesh_scanner.renderer import draw, draw_3d_scene, draw_hud
 from apps.mesh_scanner.scanner import scan_all
-from stim_core.calibration import load_intrinsics
+from stim_core.cad_export import CADPrimitive, export_primitives_to_step
+from stim_core.calibration import backproject_mask, load_intrinsics
 from stim_core.config import load_config
 from stim_core.depth import AsyncDepth, depth_to_nearness
+from stim_core.depth_repair import repair_mirror_glass_depth
 from stim_core.detector import AsyncDetector
+from stim_core.imu_stream import IMUStream
 from stim_core.profiler import StageProfiler
 from stim_core.rerun_logger import RerunLogger
 from stim_core.snapshot import SnapshotRefiner
@@ -73,6 +78,7 @@ def main() -> None:
     parser.add_argument("--rerun", action="store_true", help="Stream live 3D telemetry to Rerun viewer")
     parser.add_argument("--rrd", default=None, help="Save Rerun .rrd recording to path")
     parser.add_argument("--loop", action="store_true", help="Loop video/image replay")
+    parser.add_argument("--imu", default=None, help="IMU stream endpoint (udp://host:port or ws://host:port)")
     args = parser.parse_args()
 
     cfg = load_config(args.profile)
@@ -90,6 +96,10 @@ def main() -> None:
     track_memory = TrackMemory(confirm_thresh=min(0.35, cfg.conf))
     rr_logger = RerunLogger(save_path=args.rrd) if (args.rerun or args.rrd) else None
     tsdf_session = None
+    imu_ep = args.imu if args.imu is not None else cfg.imu_endpoint
+    imu_stream = IMUStream(imu_ep or None)
+    K_mat = np.array([[intr.fx, 0.0, intr.cx], [0.0, intr.fy, intr.cy], [0.0, 0.0, 1.0]], dtype=np.float64)
+    K_inv = np.linalg.inv(K_mat)
 
     source_arg = args.source if args.source is not None else cfg.camera_index
     source = open_source(source_arg, cfg.width, cfg.height, loop=args.loop)
@@ -155,6 +165,10 @@ def main() -> None:
                     if state.draw_mode == "scan" or state.tsdf_capture:
                         depth_worker.submit(frame)
                     raw_dets = detector.latest()
+                    if imu_ep:
+                        R_delta = imu_stream.consume_delta_rotation()
+                        if not np.allclose(R_delta, np.eye(3)):
+                            track_memory.prewarp_gyro(K_mat @ R_delta @ K_inv)
                     track_memory.confirm_thresh = min(0.35, state.conf)
                     if raw_dets is not last_dets_obj:
                         last_dets_obj = raw_dets
@@ -215,10 +229,27 @@ def main() -> None:
                         if state.snapshot_active and state.snapshot_depth is not None
                         else depth_worker.estimate_sync(base_frame)
                     )
+                    if cfg.repair_mirror_depth:
+                        export_depth, _ = repair_mirror_glass_depth(export_depth, detections, intr)
                     out_path = os.path.join(cfg.scans_dir, "scan.obj")
                     ok = save_and_view_mesh(
                         largest.mask, export_depth, path=out_path, intr=intr, step=cfg.export_step
                     )
+                    if ok and cfg.bake_uv_export:
+                        baked = bake_mesh_from_rgbd(
+                            largest.mask, export_depth, base_frame, intr=intr, step=cfg.export_step
+                        )
+                        if baked is not None:
+                            export_baked_glb_and_usdz(baked, os.path.join(cfg.scans_dir, "scan_baked"))
+                        pts3 = backproject_mask(largest.mask, export_depth, intr, step=cfg.export_step)
+                        if len(pts3) >= 20:
+                            kind = classify_primitive(pts3)
+                            center = tuple(float(v) for v in pts3.mean(axis=0))
+                            ext = tuple(float(max(v, 0.01)) for v in (pts3.max(axis=0) - pts3.min(axis=0)))
+                            export_primitives_to_step(
+                                [CADPrimitive(name=largest.label, kind=kind, center_m=center, extents_m=ext)],
+                                os.path.join(cfg.scans_dir, "scan.step"),
+                            )
                     status_msg = f"Exported {largest.label} -> {out_path}" if ok else "Object too small"
                 status_until = now + 3.5
 
@@ -263,6 +294,7 @@ def main() -> None:
         detector.close()
         depth_worker.close()
         face_overlay.close()
+        imu_stream.close()
         cv2.destroyAllWindows()
 
 

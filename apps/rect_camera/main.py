@@ -9,12 +9,17 @@ import torch
 from apps.rect_camera.controls import AppState, handle_key
 from apps.rect_camera.obb3d import fit_manhattan_frame, fit_object_obb
 from apps.rect_camera.renderer import draw, draw_hud
+from stim_core.auto_scale import AutoScaleCalibrator
+from stim_core.cad_bridge import CADBridgeServer
 from stim_core.calibration import backproject_pixel, load_intrinsics
 from stim_core.config import load_config
 from stim_core.depth import AsyncDepth, estimate_distance_m
+from stim_core.depth_repair import repair_mirror_glass_depth
 from stim_core.detector import AsyncDetector
 from stim_core.filters import TrackFilter
 from stim_core.hand_measure import HandMeasureOverlay
+from stim_core.imu_stream import IMUStream
+from stim_core.orient3d import OrientAnythingWorker
 from stim_core.profiler import StageProfiler
 from stim_core.rerun_logger import RerunLogger
 from stim_core.scene_graph import SceneGraph, semantic_sanity_check
@@ -50,6 +55,8 @@ def main() -> None:
     parser.add_argument("--rerun", action="store_true", help="Stream live 3D telemetry to Rerun viewer")
     parser.add_argument("--rrd", default=None, help="Save Rerun .rrd recording to path")
     parser.add_argument("--loop", action="store_true", help="Loop video/image replay")
+    parser.add_argument("--imu", default=None, help="IMU stream endpoint (udp://host:port or ws://host:port)")
+    parser.add_argument("--cad-bridge", type=int, default=0, help="TCP port for live Blender/FreeCAD bridge")
     args = parser.parse_args()
 
     cfg = load_config(args.profile)
@@ -69,6 +76,16 @@ def main() -> None:
     scene_graph = SceneGraph()
     hand_measure = HandMeasureOverlay()
     rr_logger = RerunLogger(save_path=args.rrd) if (args.rerun or args.rrd) else None
+    imu_ep = args.imu if args.imu is not None else cfg.imu_endpoint
+    imu_stream = IMUStream(imu_ep or None)
+    auto_scale = AutoScaleCalibrator() if cfg.auto_scale_enabled else None
+    orient_worker = OrientAnythingWorker(use_neural=cfg.orient_neural)
+    bridge_port = args.cad_bridge if args.cad_bridge > 0 else cfg.cad_bridge_port
+    cad_bridge = CADBridgeServer(port=bridge_port) if bridge_port > 0 else None
+    if cad_bridge is not None:
+        cad_bridge.start()
+    K_mat = np.array([[intr.fx, 0.0, intr.cx], [0.0, intr.fy, intr.cy], [0.0, 0.0, 1.0]], dtype=np.float64)
+    K_inv = np.linalg.inv(K_mat)
 
     source_arg = args.source if args.source is not None else cfg.camera_index
     source = open_source(source_arg, cfg.width, cfg.height, loop=args.loop)
@@ -137,6 +154,10 @@ def main() -> None:
                     if state.show_distance or state.draw_mode == "3d_obb":
                         depth_worker.submit(frame)
                     raw_dets = detector.latest()
+                    if imu_ep:
+                        R_delta = imu_stream.consume_delta_rotation()
+                        if not np.allclose(R_delta, np.eye(3)):
+                            track_memory.prewarp_gyro(K_mat @ R_delta @ K_inv)
                     track_memory.confirm_thresh = min(0.35, state.conf)
                     if raw_dets is not last_dets_obj:
                         last_dets_obj = raw_dets
@@ -145,6 +166,14 @@ def main() -> None:
                         detections = track_memory.step_between(frame)
                     depth_m = depth_worker.latest() if (state.show_distance or state.draw_mode == "3d_obb") else None
                     base_frame = frame
+
+            if depth_m is not None and detections and cfg.repair_mirror_depth:
+                depth_m, _ = repair_mirror_glass_depth(depth_m, detections, intr)
+
+            if depth_m is not None and detections and auto_scale is not None:
+                scale_alpha = auto_scale.update_from_detections(detections, depth_m, intr)
+                if scale_alpha is not None:
+                    depth_worker.set_affine(intr.affine_alpha * scale_alpha, intr.affine_beta)
 
             frame_counter += 1
             if (state.draw_mode == "3d_obb" or state.watchdog_active) and depth_m is not None and frame_counter % 30 == 1:
@@ -157,6 +186,8 @@ def main() -> None:
             if dt > 0:
                 fps = 0.9 * fps + 0.1 * (1.0 / dt) if fps > 0 else 1.0 / dt
 
+            orientations = {}
+            bridge_obbs = []
             # Update persistent 3D scene graph & semantic sanity filter
             if depth_m is not None and detections:
                 sane_dets = []
@@ -170,12 +201,28 @@ def main() -> None:
                         height_m = float(np.dot(plane_normal, p3d)) if plane_normal is not None else None
                         if not semantic_sanity_check(d.label, height_m):
                             continue
+                        x0_b, x1_b = int(xs.min()), int(xs.max()) + 1
+                        y0_b, y1_b = int(ys.min()), int(ys.max()) + 1
+                        orient_worker.submit_if_new(d.track_id, base_frame[y0_b:y1_b, x0_b:x1_b], d.label)
+                        ori = orient_worker.get(d.track_id)
+                        if ori is not None:
+                            orientations[d.track_id] = ori
                         obb = fit_object_obb(d.mask, depth_m, intr, plane_normal=plane_normal)
                         ext = obb.extents_cm if obb is not None else (0.0, 0.0, 0.0)
+                        if obb is not None and cad_bridge is not None:
+                            bridge_obbs.append({
+                                "track_id": d.track_id,
+                                "label": d.label,
+                                "center_m": obb.center_3d.tolist(),
+                                "extents_cm": list(ext),
+                            })
                         scene_graph.upsert(d.track_id, d.label, tuple(p3d), ext, d.confidence, now)
                     sane_dets.append(d)
                 detections = sane_dets
                 scene_graph.infer_edges()
+
+            if cad_bridge is not None and bridge_obbs:
+                cad_bridge.send_scene_update(bridge_obbs, plane_normal=plane_normal)
 
             if state.capture_watchdog:
                 state.capture_watchdog = False
@@ -195,6 +242,7 @@ def main() -> None:
                     track_filters=track_filters,
                     timestamp_s=now,
                     min_contour_area=cfg.min_contour_area,
+                    orientations=orientations,
                 )
 
             if state.hand_measure:
@@ -226,6 +274,10 @@ def main() -> None:
         detector.close()
         depth_worker.close()
         hand_measure.close()
+        imu_stream.close()
+        orient_worker.close()
+        if cad_bridge is not None:
+            cad_bridge.close()
         scene_graph.save_json()
         cv2.destroyAllWindows()
 

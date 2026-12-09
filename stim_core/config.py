@@ -59,6 +59,15 @@ class BaseConfig:
     # Output
     captures_dir: str = "captures"
 
+    # Frontier capabilities & Pro-CAD
+    imu_endpoint: str = ""          # e.g. "udp://0.0.0.0:5555" or "ws://192.168.1.10:8080/sensor/connect"
+    remote_grpc_target: str = ""    # e.g. "localhost:50051"
+    cad_bridge_port: int = 0        # >0 enables live Blender/FreeCAD TCP bridge
+    orient_neural: bool = False     # True to load Orient Anything Small/V2 weights
+    auto_scale_enabled: bool = True
+    repair_mirror_depth: bool = True
+    bake_uv_export: bool = True
+
 
 def load_config(profile_path: str | None = None) -> BaseConfig:
     """Create a BaseConfig, optionally overriding fields from a TOML profile."""
