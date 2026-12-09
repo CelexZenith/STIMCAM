@@ -1,0 +1,14 @@
+width = 640
+height = 480
+model = "yoloe-26s-seg.pt"
+indoor_classes_path = "profiles/indoor_classes.txt"
+tracker = "configs/botsort_handheld.yaml"
+imgsz = 480
+hires_imgsz = 960
+conf = 0.25
+backend = "torch"
+device = "cpu"
+depth_long_edge = 384
+detector_threads = 4
+depth_threads = 2
+opencv_threads = 2

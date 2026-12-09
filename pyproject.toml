@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "stim"
+version = "0.2.0"
+description = "Unified 3D Mesh Scanner and Precision Rectangle Camera"
+requires-python = ">=3.10"
+dependencies = [
+    "ultralytics>=8.4.0",
+    "numpy",
+    "pytest",
+    "transformers",
+    "pillow",
+    "mediapipe",
+    "open3d",
+    "trimesh",
+    "openvino",
+    "optimum[openvino]",
+    "scipy",
+    "rerun-sdk",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["stim_core*", "apps*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

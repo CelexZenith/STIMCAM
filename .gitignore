@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.pt
+*.ts
+*.egg-info/
+build/
+dist/
+captures/
+scans/
+models/
+.pytest_cache/
+camera_intrinsics.json

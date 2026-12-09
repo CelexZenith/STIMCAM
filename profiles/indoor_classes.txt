@@ -1,0 +1,9 @@
+person, face, hand, glasses, hat,
+chair, office chair, stool, desk, table, bed, bunk bed, mattress, pillow, blanket,
+shelf, bookshelf, cabinet, wardrobe, drawer, mirror, curtain, window, door,
+laptop, computer monitor, keyboard, mouse, smartphone, tablet, charger, cable, power strip,
+headphones, earphones, speaker, television, remote control,
+bottle, water bottle, cup, mug, glass, plate, bowl, spoon, fork,
+backpack, bag, suitcase, laundry basket, clothes, shirt, jacket, pants, shoes, towel,
+book, notebook, paper, pen, pencil, box, trash can, bucket,
+fan, air conditioner, lamp, light switch, clock, umbrella, skateboard, bicycle

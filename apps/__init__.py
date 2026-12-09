@@ -1,0 +1,1 @@
+"""STIM applications package."""

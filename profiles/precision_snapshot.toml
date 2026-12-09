@@ -1,0 +1,12 @@
+width = 1280
+height = 720
+model = "yoloe-26s-seg-pf.pt"
+imgsz = 640
+hires_imgsz = 1280
+conf = 0.25
+backend = "torch"
+device = "cpu"
+depth_long_edge = 518
+detector_threads = 4
+depth_threads = 4
+opencv_threads = 2
