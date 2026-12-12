@@ -48,6 +48,12 @@ cd C:\STIM
 - `SPACE`: Snapshot mode (tiled YOLOE + SAM 2.1 + 3D mesh view); `3` toggles 2D/3D, `R` resets orbit
 - `P`: Toggle stage latency profiler HUD
 
+**Live Mesh Scanner Output (via DroidCam):**
+
+| Person & Glasses | Workspace & Desk | Full Room Objects |
+| :---: | :---: | :---: |
+| ![Person and glasses mesh](assets/mesh_demo_person.jpg) | ![Workspace mesh](assets/mesh_demo_workspace.jpg) | ![Room objects mesh](assets/mesh_demo_room.jpg) |
+
 ---
 
 ## Using Your Phone / DroidCam for Better Results
