@@ -28,6 +28,12 @@ cd C:\STIM
 - `SPACE`: Snapshot mode (high-res tiled YOLOE + SAM 2.1 + synchronous depth)
 - `P`: Toggle stage latency profiler HUD (`p50`/`p95` ms + dropped frames)
 
+**Live Rectangle & Metric Distance Output (via DroidCam):**
+
+| Room & Furniture | Person & Glasses | Bunk Bed, Chair & Desk |
+| :---: | :---: | :---: |
+| ![Room rectangle detection](assets/rect_demo_room.jpg) | ![Person and glasses rectangle detection](assets/rect_demo_person.jpg) | ![Bed and desk rectangle detection](assets/rect_demo_bed_desk.jpg) |
+
 ### 2. 3D Mesh Scanner (`apps/mesh_scanner`)
 Standard live mesh scanner (no Rerun graphs):
 ```powershell
