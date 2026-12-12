@@ -126,3 +126,51 @@ def _write_minimal_step_ap214(primitives: list[CADPrimitive], out_path: str) -> 
 
     with open(out_path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
+
+
+def export_obbs_to_parametric_step(
+    obbs: list,
+    out_path: str = "scans/obbs_parametric.step",
+    names: list[str] | None = None,
+) -> str:
+    """Export OBB3D objects as parametric B-Rep Box solids (build123d or ASCII STEP fallback)."""
+    os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
+    try:
+        from build123d import Box, Compound, Location, export_step
+        from scipy.spatial.transform import Rotation
+
+        solids = []
+        for idx, obb in enumerate(obbs):
+            w = max(float(obb.extents_cm[0]) * 10.0, 1.0)
+            h = max(float(obb.extents_cm[1]) * 10.0, 1.0)
+            d = max(float(obb.extents_cm[2]) * 10.0, 1.0)
+            cx, cy, cz = (np.asarray(obb.center_3d, dtype=np.float64) * 1000.0).tolist()
+            # Infer orthonormal basis from corners_3d (0->1, 0->3, 0->4)
+            c3 = np.asarray(obb.corners_3d, dtype=np.float64)
+            ax0 = c3[1] - c3[0]
+            ax1 = c3[3] - c3[0]
+            ax2 = c3[4] - c3[0]
+            ax0 /= max(float(np.linalg.norm(ax0)), 1e-9)
+            ax1 /= max(float(np.linalg.norm(ax1)), 1e-9)
+            ax2 /= max(float(np.linalg.norm(ax2)), 1e-9)
+            R = np.column_stack([ax0, ax1, ax2])
+            if np.linalg.det(R) < 0:
+                R[:, 2] *= -1.0
+            rx, ry, rz = Rotation.from_matrix(R).as_euler("xyz", degrees=True)
+            solids.append(Box(w, h, d).locate(Location((cx, cy, cz), (rx, ry, rz))))
+        if not solids:
+            solids.append(Box(10.0, 10.0, 10.0))
+        export_step(Compound(children=solids), out_path)
+        return out_path
+    except ImportError:
+        primitives = [
+            CADPrimitive(
+                name=(names[i] if names and i < len(names) else f"obb_{i}"),
+                kind="box",
+                center_m=tuple(float(v) for v in obb.center_3d),
+                extents_m=tuple(max(float(v) / 100.0, 0.001) for v in obb.extents_cm),
+            )
+            for i, obb in enumerate(obbs)
+        ]
+        _write_minimal_step_ap214(primitives, out_path)
+        return out_path

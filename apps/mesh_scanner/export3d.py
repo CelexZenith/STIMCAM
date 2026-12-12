@@ -203,15 +203,32 @@ class TSDFFusionSession:
             color_type=o3d.pipelines.integration.TSDFVolumeColorType.RGB8,
         )
         self._prev_rgbd = None
+        self._prev_depth: np.ndarray | None = None
         self._pose = np.eye(4, dtype=np.float64)
         self.frame_count = 0
 
-    def integrate(self, frame_bgr: np.ndarray, depth_m: np.ndarray) -> int:
-        """Integrate a new RGB-D frame via RGB-D odometry and return total frame count."""
+    def integrate(
+        self,
+        frame_bgr: np.ndarray,
+        depth_m: np.ndarray,
+        R_curr_prev_gyro: np.ndarray | None = None,
+    ) -> int:
+        """Integrate a new RGB-D frame via affine depth alignment + gyro-init odometry."""
         import open3d as o3d
+        from apps.mesh_scanner.scanner import (
+            align_monocular_depth_affine,
+            mask_flying_pixels,
+            track_rgbd_with_gyro_prior,
+        )
+
+        clean_depth = mask_flying_pixels(depth_m)
+        if self._prev_depth is not None:
+            aligned, _res, ok_align = align_monocular_depth_affine(clean_depth, self._prev_depth)
+            if ok_align:
+                clean_depth = aligned
 
         rgb = frame_bgr[:, :, ::-1].copy()
-        depth_mm = np.clip(depth_m * 1000.0, 0.0, 65535.0).astype(np.uint16)
+        depth_mm = np.clip(clean_depth * 1000.0, 0.0, 65535.0).astype(np.uint16)
         rgbd = o3d.geometry.RGBDImage.create_from_color_and_depth(
             o3d.geometry.Image(rgb),
             o3d.geometry.Image(depth_mm),
@@ -220,18 +237,18 @@ class TSDFFusionSession:
             convert_rgb_to_intensity=False,
         )
         if self._prev_rgbd is not None:
-            ok, trans, _ = o3d.pipelines.odometry.compute_rgbd_odometry(
-                self._prev_rgbd,
-                rgbd,
-                self.o3d_intr,
-                np.eye(4),
-                o3d.pipelines.odometry.RGBDOdometryJacobianFromHybridTerm(),
+            r_prior = (
+                np.eye(3, dtype=np.float64)
+                if R_curr_prev_gyro is None
+                else np.asarray(R_curr_prev_gyro, dtype=np.float64)
             )
+            ok, trans = track_rgbd_with_gyro_prior(self._prev_rgbd, rgbd, self.o3d_intr, r_prior)
             if ok:
                 self._pose = self._pose @ np.linalg.inv(trans)
 
         self.volume.integrate(rgbd, self.o3d_intr, np.linalg.inv(self._pose))
         self._prev_rgbd = rgbd
+        self._prev_depth = clean_depth
         self.frame_count += 1
         return self.frame_count
 

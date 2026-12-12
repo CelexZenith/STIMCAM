@@ -21,6 +21,7 @@ class FaceMeshOverlay:
         self._landmarker = None
         self._connections = None
         self._last_ts_ms = 0
+        self.last_iris_and_yaw: tuple[tuple[float, float], tuple[float, float], float] | None = None
 
     def _ensure_loaded(self) -> None:
         if self._landmarker is not None:
@@ -55,9 +56,22 @@ class FaceMeshOverlay:
 
         result = self._landmarker.detect_for_video(mp_image, ts_ms)
         if not result.face_landmarks:
+            self.last_iris_and_yaw = None
             return frame
 
         out = frame.copy()
+        first_lms = result.face_landmarks[0]
+        if len(first_lms) > 473:
+            l_iris = (float(first_lms[468].x * w), float(first_lms[468].y * h))
+            r_iris = (float(first_lms[473].x * w), float(first_lms[473].y * h))
+            # Approximate yaw from nose tip (1) relative to outer eye corners (33, 263)
+            lx, rx, nx = first_lms[33].x, first_lms[263].x, first_lms[1].x
+            span = max(abs(rx - lx), 1e-4)
+            yaw_deg = float(np.clip(((nx - 0.5 * (lx + rx)) / span) * 90.0, -45.0, 45.0))
+            self.last_iris_and_yaw = (l_iris, r_iris, yaw_deg)
+        else:
+            self.last_iris_and_yaw = None
+
         for landmarks in result.face_landmarks:
             pts = [(int(lm.x * w), int(lm.y * h)) for lm in landmarks]
             for conn in self._connections:

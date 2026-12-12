@@ -9,6 +9,7 @@ import threading
 import time
 import cv2
 import numpy as np
+from scipy.spatial.transform import Rotation
 
 
 @dataclass
@@ -18,6 +19,93 @@ class IMUSample:
     timestamp_s: float
     accel: np.ndarray  # (3,) m/s^2
     gyro: np.ndarray   # (3,) rad/s
+
+
+class IMURingBuffer:
+    """Thread-safe ring buffer with latency-compensated gyro integration and wiggle sync."""
+
+    def __init__(self, max_seconds: float = 2.0, nominal_hz: int = 200) -> None:
+        self._buf: deque[IMUSample] = deque(maxlen=int(max_seconds * nominal_hz))
+        self._lock = threading.Lock()
+        self.latency_offset_s: float = 0.090  # Default 90 ms DroidCam transport lag
+        # Extrinsic rotation: Phone IMU frame -> OpenCV Camera frame (X right, Y down, Z forward)
+        self.R_cam_imu: np.ndarray = np.array(
+            [
+                [0.0, 1.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 0.0, -1.0],
+            ],
+            dtype=np.float64,
+        )
+
+    def push(self, t: float, accel: np.ndarray, gyro: np.ndarray) -> None:
+        """Append a timestamped IMU sample."""
+        with self._lock:
+            self._buf.append(
+                IMUSample(
+                    timestamp_s=float(t),
+                    accel=np.asarray(accel, dtype=np.float64),
+                    gyro=np.asarray(gyro, dtype=np.float64),
+                )
+            )
+
+    def integrate_rotation(self, t_prev_frame: float, t_curr_frame: float) -> np.ndarray:
+        """Integrate gyro between camera timestamps compensating for transport latency."""
+        t0 = float(t_prev_frame) - self.latency_offset_s
+        t1 = float(t_curr_frame) - self.latency_offset_s
+        with self._lock:
+            if t1 <= t0 or len(self._buf) < 2:
+                return np.eye(3, dtype=np.float64)
+            samples = [s for s in self._buf if t0 <= s.timestamp_s <= t1]
+
+        if len(samples) < 2:
+            return np.eye(3, dtype=np.float64)
+
+        R_total = np.eye(3, dtype=np.float64)
+        for i in range(1, len(samples)):
+            dt = samples[i].timestamp_s - samples[i - 1].timestamp_s
+            if dt <= 0.0 or dt > 0.1:
+                continue
+            omega_mid = 0.5 * (samples[i - 1].gyro + samples[i].gyro)
+            omega_cam = self.R_cam_imu @ omega_mid
+            dR = Rotation.from_rotvec(omega_cam * dt).as_matrix()
+            R_total = dR @ R_total
+        return R_total
+
+    def estimate_latency_offset(
+        self,
+        cam_times: np.ndarray,
+        cam_ang_speed: np.ndarray,
+        max_lag_s: float = 0.25,
+    ) -> float:
+        """Cross-correlate optical-flow angular speed against gyro magnitude to solve lag."""
+        with self._lock:
+            buf_snap = list(self._buf)
+        if len(buf_snap) < 50 or len(cam_times) < 20:
+            return self.latency_offset_s
+
+        imu_t = np.array([s.timestamp_s for s in buf_snap], dtype=np.float64)
+        imu_w = np.array([np.linalg.norm(s.gyro) for s in buf_snap], dtype=np.float64)
+
+        t_start = max(float(cam_times[0]), float(imu_t[0]))
+        t_end = min(float(cam_times[-1]), float(imu_t[-1]))
+        if t_end - t_start < 1.0:
+            return self.latency_offset_s
+
+        grid = np.arange(t_start, t_end, 0.01)
+        sig_cam = np.interp(grid, cam_times, cam_ang_speed)
+        sig_imu = np.interp(grid, imu_t, imu_w)
+        sig_cam = sig_cam - sig_cam.mean()
+        sig_imu = sig_imu - sig_imu.mean()
+
+        corr = np.correlate(sig_cam, sig_imu, mode="full")
+        lags = np.arange(-len(grid) + 1, len(grid)) * 0.01
+        valid = (lags >= 0.0) & (lags <= max_lag_s)
+        if not np.any(valid):
+            return self.latency_offset_s
+        best_lag = float(lags[valid][np.argmax(corr[valid])])
+        self.latency_offset_s = best_lag
+        return best_lag
 
 
 def rotation_from_gyro(gyro_rad_s: np.ndarray, dt: float) -> np.ndarray:
@@ -181,6 +269,7 @@ class IMUStream:
     def __init__(self, endpoint: str | None = None, alpha: float = 0.98) -> None:
         self.endpoint = endpoint
         self._filter = ComplementaryGravityFilter(alpha=alpha)
+        self.ring_buffer = IMURingBuffer()
         self._lock = threading.Lock()
         self._history: deque[IMUSample] = deque(maxlen=256)
         self._last_consumed_ts: float | None = None
@@ -202,9 +291,14 @@ class IMUStream:
 
     def push_sample(self, sample: IMUSample) -> None:
         """Ingest a parsed IMUSample (used by listeners and offline replay/tests)."""
+        self.ring_buffer.push(sample.timestamp_s, sample.accel, sample.gyro)
         with self._lock:
             self._filter.update(sample.accel, sample.gyro, sample.timestamp_s)
             self._history.append(sample)
+
+    def integrate_rotation(self, t_prev_frame: float, t_curr_frame: float) -> np.ndarray:
+        """Latency-compensated gyro rotation between two camera frame timestamps."""
+        return self.ring_buffer.integrate_rotation(t_prev_frame, t_curr_frame)
 
     def latest_gravity(self) -> np.ndarray:
         """Return the latest unit gravity vector in camera coordinates."""

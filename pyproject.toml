@@ -22,6 +22,26 @@ dependencies = [
     "rerun-sdk",
 ]
 
+[project.optional-dependencies]
+openvino = [
+    "openvino>=2024.4",
+    "nncf>=2.13",
+    "optimum[openvino]>=1.23",
+]
+imu = [
+    "websockets>=13.0",
+]
+cad = [
+    "build123d>=0.7",
+    "pymeshlab>=2023.12",
+    "xatlas>=0.0.9",
+]
+remote = [
+    "grpcio>=1.66",
+    "grpcio-tools>=1.66",
+    "protobuf>=5.28",
+]
+
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["stim_core*", "apps*"]

@@ -12,6 +12,7 @@ from apps.mesh_scanner.export3d import TSDFFusionSession, classify_primitive, sa
 from apps.mesh_scanner.face_mesh import FaceMeshOverlay
 from apps.mesh_scanner.renderer import draw, draw_3d_scene, draw_hud
 from apps.mesh_scanner.scanner import scan_all
+from stim_core.auto_scale import AutoScaleCalibrator
 from stim_core.cad_export import CADPrimitive, export_primitives_to_step
 from stim_core.calibration import backproject_mask, load_intrinsics
 from stim_core.config import load_config
@@ -96,6 +97,8 @@ def main() -> None:
     track_memory = TrackMemory(confirm_thresh=min(0.35, cfg.conf))
     rr_logger = RerunLogger(save_path=args.rrd) if (args.rerun or args.rrd) else None
     tsdf_session = None
+    tsdf_prev_ts: float | None = None
+    auto_scale = AutoScaleCalibrator() if cfg.auto_scale_enabled else None
     imu_ep = args.imu if args.imu is not None else cfg.imu_endpoint
     imu_stream = IMUStream(imu_ep or None)
     K_mat = np.array([[intr.fx, 0.0, intr.cx], [0.0, intr.fy, intr.cy], [0.0, 0.0, 1.0]], dtype=np.float64)
@@ -217,6 +220,17 @@ def main() -> None:
 
             if state.face_mesh and not (state.snapshot_active and state.view_3d):
                 display = face_overlay.draw(display)
+                if auto_scale is not None and face_overlay.last_iris_and_yaw is not None:
+                    live_d_face = state.snapshot_depth if state.snapshot_active else depth_worker.latest()
+                    if live_d_face is not None:
+                        l_ir, r_ir, yaw_deg = face_overlay.last_iris_and_yaw
+                        mx = int(np.clip(0.5 * (l_ir[0] + r_ir[0]), 0, live_d_face.shape[1] - 1))
+                        my = int(np.clip(0.5 * (l_ir[1] + r_ir[1]), 0, live_d_face.shape[0] - 1))
+                        z_face = float(live_d_face[my, mx])
+                        new_a, _locked = auto_scale.update_from_face_iris_guarded(
+                            l_ir, r_ir, z_face, intr.fx, face_yaw_deg=yaw_deg
+                        )
+                        depth_worker.set_affine(intr.affine_alpha * new_a, intr.affine_beta)
 
             if state.export_3d:
                 state.export_3d = False
@@ -258,7 +272,13 @@ def main() -> None:
                 if tsdf_session is None:
                     tsdf_session = TSDFFusionSession(intr)
                 d_tsdf = depth_worker.estimate_sync(base_frame)
-                cnt = tsdf_session.integrate(base_frame, d_tsdf)
+                r_gyro = (
+                    imu_stream.integrate_rotation(tsdf_prev_ts, now)
+                    if (imu_ep and tsdf_prev_ts is not None)
+                    else None
+                )
+                tsdf_prev_ts = now
+                cnt = tsdf_session.integrate(base_frame, d_tsdf, R_curr_prev_gyro=r_gyro)
                 status_msg = f"TSDF integrated frame #{cnt} (G to export)"
                 status_until = now + 3.0
 

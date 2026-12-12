@@ -154,6 +154,92 @@ def fit_manhattan_frame(depth_m: np.ndarray, intr: CameraIntrinsics, step: int =
     return RoomFrame(nx=nx, ny=ny, nz=nz, floor_offset=d_floor)
 
 
+def gravity_rotation_matrix(g_cam: np.ndarray) -> np.ndarray:
+    """Return R_world_cam (3x3) aligning camera-frame gravity g_cam with world -Y [0, -1, 0]."""
+    g = np.asarray(g_cam, dtype=np.float64)
+    g = g / (float(np.linalg.norm(g)) + 1e-8)
+    target = np.array([0.0, -1.0, 0.0], dtype=np.float64)
+    v = np.cross(g, target)
+    c = float(np.dot(g, target))
+    if float(np.linalg.norm(v)) < 1e-6:
+        return np.eye(3, dtype=np.float64) if c > 0 else np.diag([1.0, -1.0, -1.0])
+    vx = np.array(
+        [
+            [0.0, -v[2], v[1]],
+            [v[2], 0.0, -v[0]],
+            [-v[1], v[0], 0.0],
+        ],
+        dtype=np.float64,
+    )
+    return np.eye(3, dtype=np.float64) + vx + (vx @ vx) * (1.0 / (1.0 + c))
+
+
+def estimate_floor_y_1d(pts_world: np.ndarray, bin_size_m: float = 0.02) -> float:
+    """1D histogram mode on the lowest 25% of scene points to find floor height."""
+    y = pts_world[:, 1]
+    cutoff = np.percentile(y, 25.0)
+    low_y = y[y <= cutoff]
+    if len(low_y) < 30:
+        return float(np.min(y))
+    y_min, y_max = float(low_y.min()), float(low_y.max())
+    if (y_max - y_min) < bin_size_m:
+        return float(np.median(low_y))
+    bins = max(4, int((y_max - y_min) / bin_size_m))
+    hist, edges = np.histogram(low_y, bins=bins)
+    peak_idx = int(np.argmax(hist))
+    return float(0.5 * (edges[peak_idx] + edges[peak_idx + 1]))
+
+
+def fit_gravity_aligned_obb(
+    pts_cam: np.ndarray,
+    g_cam: np.ndarray,
+    quantile_trim: float = 0.05,
+) -> OBB3D | None:
+    """Fit a gravity-aligned 3D OBB in <0.5 ms using 2D minAreaRect on the XZ ground plane."""
+    if len(pts_cam) < 12:
+        return None
+    R_w_c = gravity_rotation_matrix(g_cam)
+    pts_w = (R_w_c @ pts_cam.T).T
+
+    y_min = float(np.quantile(pts_w[:, 1], quantile_trim))
+    y_max = float(np.quantile(pts_w[:, 1], 1.0 - quantile_trim))
+    height = max(0.01, y_max - y_min)
+    y_center = 0.5 * (y_min + y_max)
+
+    xz = pts_w[:, [0, 2]].astype(np.float32)
+    med_xz = np.median(xz, axis=0)
+    dists = np.linalg.norm(xz - med_xz, axis=1)
+    xz_inliers = xz[dists <= np.quantile(dists, 1.0 - quantile_trim)]
+    if len(xz_inliers) < 5:
+        xz_inliers = xz
+
+    (cx, cz), (w, d), angle_deg = cv2.minAreaRect(xz_inliers)
+    theta = np.deg2rad(angle_deg)
+    cos_t, sin_t = float(np.cos(theta)), float(np.sin(theta))
+
+    R_obb_w = np.array(
+        [
+            [cos_t, 0.0, -sin_t],
+            [0.0, 1.0, 0.0],
+            [sin_t, 0.0, cos_t],
+        ],
+        dtype=np.float64,
+    )
+    center_w = np.array([cx, y_center, cz], dtype=np.float64)
+    center_cam = R_w_c.T @ center_w
+    R_obb_cam = R_w_c.T @ R_obb_w
+    w_m = max(0.01, float(w))
+    d_m = max(0.01, float(d))
+    half_ext = np.array([w_m * 0.5, height * 0.5, d_m * 0.5], dtype=np.float64)
+    corners = _corners_from_basis(center_cam, R_obb_cam, half_ext)
+    return OBB3D(
+        corners_3d=corners,
+        extents_cm=(w_m * 100.0, height * 100.0, d_m * 100.0),
+        center_3d=center_cam,
+        distance_m=float(np.linalg.norm(center_cam)),
+    )
+
+
 def fit_dominant_plane(depth_m: np.ndarray, intr: CameraIntrinsics, step: int = 8) -> np.ndarray | None:
     """Fit dominant support plane normal via Open3D RANSAC on background depth."""
     rf = fit_manhattan_frame(depth_m, intr, step=step)
@@ -166,7 +252,10 @@ def fit_object_obb(
     intr: CameraIntrinsics,
     plane_normal: np.ndarray | None = None,
     step: int = 3,
+    g_cam: np.ndarray | None = None,
 ) -> OBB3D | None:
     """Back-project object mask + metric depth and fit a 3D OBB."""
     pts = backproject_mask(mask, depth_m, intr, step=step)
+    if g_cam is not None:
+        return fit_gravity_aligned_obb(pts, g_cam)
     return fit_obb_from_points(pts, plane_normal=plane_normal, use_outlier_filter=True)

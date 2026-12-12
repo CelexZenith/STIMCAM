@@ -90,6 +90,7 @@ class AutoScaleCalibrator:
             k.lower(): float(v) for k, v in (known_widths_m or {}).items()
         }
         self._alpha: float = 1.0
+        self.is_locked: bool = False
 
     @property
     def alpha(self) -> float:
@@ -133,6 +134,40 @@ class AutoScaleCalibrator:
             return None
         z_pred = float(np.median(valid))
         return self._record_ratio(z_true, z_pred)
+
+    def update_from_face_iris_guarded(
+        self,
+        left_iris_px: np.ndarray | tuple[float, float],
+        right_iris_px: np.ndarray | tuple[float, float],
+        z_pred_face: float,
+        fx: float,
+        face_yaw_deg: float = 0.0,
+    ) -> tuple[float, bool]:
+        """Update running metric scale alpha with yaw guard and 3% MAD auto-lock."""
+        with self._lock:
+            if self.is_locked or abs(face_yaw_deg) > 15.0 or z_pred_face <= 0.15:
+                return self._alpha, self.is_locked
+
+        l_pt = np.asarray(left_iris_px, dtype=np.float64)
+        r_pt = np.asarray(right_iris_px, dtype=np.float64)
+        ipd_px = float(np.linalg.norm(r_pt - l_pt))
+        if ipd_px < 12.0 or fx <= 1.0:
+            return self.alpha, self.is_locked
+
+        z_true = (float(fx) * ADULT_IPD_M) / ipd_px
+        sample_alpha = z_true / float(z_pred_face)
+        with self._lock:
+            if 0.3 <= sample_alpha <= 3.0:
+                self._ratios.append(sample_alpha)
+            if len(self._ratios) >= 15:
+                arr = np.array(list(self._ratios)[-30:], dtype=np.float64)
+                med = float(np.median(arr))
+                mad = float(np.median(np.abs(arr - med)))
+                rel_err = (1.4826 * mad) / (med + 1e-8)
+                self._alpha = med
+                if rel_err < 0.03:
+                    self.is_locked = True
+            return self._alpha, self.is_locked
 
     def update_from_detections(
         self,

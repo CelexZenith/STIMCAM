@@ -166,3 +166,39 @@ class SceneGraph:
             SceneEdge(int(e["subject_id"]), str(e["predicate"]), int(e["object_id"]))
             for e in payload.get("edges", [])
         ]
+
+
+def snap_contact_obbs(
+    edges: list[SceneEdge],
+    obbs_by_id: dict,
+    y_up: bool = False,
+    max_gap_m: float = 0.12,
+) -> int:
+    """Snap floating child OBBs flush onto parent top face using SceneGraph 'ON' edges."""
+    snapped = 0
+    for edge in edges:
+        if edge.predicate != "ON":
+            continue
+        child = obbs_by_id.get(edge.subject_id)
+        parent = obbs_by_id.get(edge.object_id)
+        if child is None or parent is None:
+            continue
+
+        p_half_h = 0.5 * (float(parent.extents_cm[1]) / 100.0)
+        c_half_h = 0.5 * (float(child.extents_cm[1]) / 100.0)
+        if y_up:
+            parent_top = float(parent.center_3d[1]) + p_half_h
+            child_bot = float(child.center_3d[1]) - c_half_h
+            gap = child_bot - parent_top
+        else:
+            # Camera Y-down: smaller Y is higher
+            parent_top = float(parent.center_3d[1]) - p_half_h
+            child_bot = float(child.center_3d[1]) + c_half_h
+            gap = child_bot - parent_top
+
+        if abs(gap) < max_gap_m:
+            child.center_3d[1] -= gap
+            child.corners_3d[:, 1] -= gap
+            child.distance_m = float(np.linalg.norm(child.center_3d))
+            snapped += 1
+    return snapped

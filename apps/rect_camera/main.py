@@ -22,7 +22,7 @@ from stim_core.imu_stream import IMUStream
 from stim_core.orient3d import OrientAnythingWorker
 from stim_core.profiler import StageProfiler
 from stim_core.rerun_logger import RerunLogger
-from stim_core.scene_graph import SceneGraph, semantic_sanity_check
+from stim_core.scene_graph import SceneGraph, semantic_sanity_check, snap_contact_obbs
 from stim_core.snapshot import SnapshotRefiner
 from stim_core.sources import FrameRecorder, WebcamSource, open_source
 from stim_core.track_memory import TrackMemory
@@ -187,7 +187,9 @@ def main() -> None:
                 fps = 0.9 * fps + 0.1 * (1.0 / dt) if fps > 0 else 1.0 / dt
 
             orientations = {}
+            obbs_by_id = {}
             bridge_obbs = []
+            g_cam = imu_stream.latest_gravity() if imu_ep else None
             # Update persistent 3D scene graph & semantic sanity filter
             if depth_m is not None and detections:
                 sane_dets = []
@@ -207,21 +209,27 @@ def main() -> None:
                         ori = orient_worker.get(d.track_id)
                         if ori is not None:
                             orientations[d.track_id] = ori
-                        obb = fit_object_obb(d.mask, depth_m, intr, plane_normal=plane_normal)
+                        obb = fit_object_obb(
+                            d.mask, depth_m, intr, plane_normal=plane_normal, g_cam=g_cam
+                        )
                         ext = obb.extents_cm if obb is not None else (0.0, 0.0, 0.0)
-                        if obb is not None and cad_bridge is not None:
-                            bridge_obbs.append({
-                                "track_id": d.track_id,
-                                "label": d.label,
-                                "center_m": obb.center_3d.tolist(),
-                                "extents_cm": list(ext),
-                            })
+                        if obb is not None:
+                            obbs_by_id[d.track_id] = obb
                         scene_graph.upsert(d.track_id, d.label, tuple(p3d), ext, d.confidence, now)
                     sane_dets.append(d)
                 detections = sane_dets
                 scene_graph.infer_edges()
 
-            if cad_bridge is not None and bridge_obbs:
+            if cad_bridge is not None and obbs_by_id:
+                snap_contact_obbs(scene_graph.edges, obbs_by_id)
+                for tid, obb in obbs_by_id.items():
+                    node = scene_graph.nodes.get(tid)
+                    bridge_obbs.append({
+                        "track_id": tid,
+                        "label": node.label if node is not None else "",
+                        "center_m": obb.center_3d.tolist(),
+                        "extents_cm": list(obb.extents_cm),
+                    })
                 cad_bridge.send_scene_update(bridge_obbs, plane_normal=plane_normal)
 
             if state.capture_watchdog:
